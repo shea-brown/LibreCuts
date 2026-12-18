@@ -5,10 +5,12 @@ import math, re, subprocess, sys
 ASSETS = "app/src/androidTest/assets/"
 DEVICE = "e2e-out/device/"
 
-def mean(path, start=None, end=None):
+def mean(path, start=None, end=None, freq=None):
     af = []
     if start is not None:
         af.append(f"atrim=start={start}:end={end}")
+    if freq:
+        af.append(f"bandpass=f={freq}:width_type=h:w=40")
     af.append("volumedetect")
     r = subprocess.run(["ffmpeg", "-nostdin", "-i", path, "-vn", "-af", ",".join(af), "-f", "null", "-"],
                        capture_output=True, text=True)
@@ -44,5 +46,9 @@ check("one clip, overall 150%", mean(DEVICE + "single_overall150.mp4", 0.5, 5.5)
 check("two clips: clip 1 untouched", mean(DEVICE + "two_clips_clip2_200_split.mp4", 0.5, 5.5), main, db(1.0))
 check("two clips: clip 2 at 200%, before the split point", mean(DEVICE + "two_clips_clip2_200_split.mp4", 6.5, 8.5), second, db(2.0))
 check("two clips: clip 2 at 200%, after the split point", mean(DEVICE + "two_clips_clip2_200_split.mp4", 9.5, 11.5), second, db(2.0))
+for name in ["music_control.mp4", "music_clip50.mp4"]:
+    print(f"{name}: {probe(DEVICE + name)}")
+check("clip 50% under music: clip tone", mean(DEVICE + "music_clip50.mp4", 0.5, 5.5, 440), mean(DEVICE + "music_control.mp4", 0.5, 5.5, 440), db(0.5))
+check("clip 50% under music: music tone untouched", mean(DEVICE + "music_clip50.mp4", 0.5, 5.5, 220), mean(DEVICE + "music_control.mp4", 0.5, 5.5, 220), db(1.0))
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

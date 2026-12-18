@@ -15,15 +15,11 @@ import android.view.View
 import android.widget.TextView
 import androidx.lifecycle.ViewModelProvider
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
-import androidx.test.core.app.ActivityScenario
-import androidx.test.espresso.Espresso.onView
-import androidx.test.espresso.UiController
-import androidx.test.espresso.ViewAction
-import androidx.test.espresso.matcher.RootMatchers.isDialog
-import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
-import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import com.google.android.exoplayer2.C
 import com.google.android.exoplayer2.ExoPlayer
 import com.google.android.material.slider.Slider
 import com.tharunbirla.librecuts.models.EditOperation
@@ -31,11 +27,11 @@ import com.tharunbirla.librecuts.models.clipVolume
 import com.tharunbirla.librecuts.models.masterVolume
 import com.tharunbirla.librecuts.services.ExportService
 import com.tharunbirla.librecuts.viewmodels.VideoEditingViewModel
-import org.hamcrest.Matcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,6 +53,7 @@ class VolumeE2ETest {
     private val outDir: File by lazy { File(context.getExternalFilesDir(null), "volume-e2e").apply { mkdirs() } }
     private lateinit var mainVideo: File
     private lateinit var secondVideo: File
+    private lateinit var music: File
 
     @Before
     fun setUp() {
@@ -65,14 +62,15 @@ class VolumeE2ETest {
         }
         mainVideo = copyAsset("e2e_main.mp4")
         secondVideo = copyAsset("e2e_second.mp4")
+        music = copyAsset("e2e_music.m4a")
     }
 
     // ── Scenario 1: one clip, clip volume ───────────────────────────────────
 
     @Test
     fun clipVolume_previewUndoMuteAndExport() {
-        launchEditor().use { scenario ->
-            val activity = scenario.activity()
+        run {
+            val activity = launchEditor()
             val viewModel = activity.viewModel()
             waitForClips(activity, 1)
             screenshot("10_editor_loaded")
@@ -164,8 +162,8 @@ class VolumeE2ETest {
 
     @Test
     fun overallVolume_fromExportSettingsAndExport() {
-        launchEditor().use { scenario ->
-            val activity = scenario.activity()
+        run {
+            val activity = launchEditor()
             val viewModel = activity.viewModel()
             waitForClips(activity, 1)
 
@@ -220,8 +218,8 @@ class VolumeE2ETest {
 
     @Test
     fun twoClips_volumeFollowsTheClipAndExport() {
-        launchEditor().use { scenario ->
-            val activity = scenario.activity()
+        run {
+            val activity = launchEditor()
             val viewModel = activity.viewModel()
             waitForClips(activity, 1)
 
@@ -273,6 +271,50 @@ class VolumeE2ETest {
         }
     }
 
+    // ── Scenario 4: a clip under a music track ──────────────────────────────
+
+    @Test
+    fun clipUnderMusicTrack_previewAndExport() {
+        run {
+            val activity = launchEditor()
+            val viewModel = activity.viewModel()
+            waitForClips(activity, 1)
+
+            onMain {
+                val method = activity.javaClass.getDeclaredMethod("processAudioSelected", Uri::class.java)
+                method.isAccessible = true
+                method.invoke(activity, Uri.fromFile(music))
+            }
+            waitUntil("music track added") { viewModel.ops().any { it is EditOperation.AddBackgroundAudio } }
+            settle(2000)
+            screenshot("40_music_track_added")
+            export(activity, "music_control.mp4")
+
+            selectClip(activity, 0)
+            tap(activity.findViewById(R.id.btnVideoVolume))
+            waitUntil("volume panel visible") { activity.findViewById<View>(R.id.volumeEditingToolbar).visibility == View.VISIBLE }
+            tapSlider(activity.findViewById(R.id.sliderClipVolume), 0.5f)
+            waitUntil("clip saved at 50%") { viewModel.ops().clipVolume(0) == 0.5f }
+            settle(2500) // the player re-prepares and reports its tracks
+
+            // The preview plays one audio track. Clip volume must apply only when that track is the clip's own.
+            val groupId = onMainGet {
+                activity.player().currentTracks.groups
+                    .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }?.mediaTrackGroup?.id
+            }
+            Log.i(TAG, "AUDIBLE audio group id under a music track: $groupId")
+            File(outDir, "audible-audio-group.txt").writeText(groupId.toString())
+            assertTrue("merged sources prefix their group ids: $groupId", groupId != null && Regex("^\\d+:.*").matches(groupId))
+            val clipIsAudible = groupId!!.startsWith("0:")
+            onMain { assertEquals(if (clipIsAudible) 0.5f else 1.0f, activity.player().volume, 0.001f) }
+            screenshot("41_clip50_under_music")
+
+            tap(activity.findViewById(R.id.btnCloseVolumeSheet))
+            settle()
+            export(activity, "music_clip50.mp4")
+        }
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────────
 
     private fun copyAsset(name: String): File {
@@ -282,15 +324,27 @@ class VolumeE2ETest {
         return file
     }
 
-    private fun launchEditor(): ActivityScenario<VideoEditingActivity> {
-        val intent = Intent(context, VideoEditingActivity::class.java).putExtra("VIDEO_URI", Uri.fromFile(mainVideo))
-        return ActivityScenario.launch(intent)
+    /** Plain startActivity: ActivityScenario waits for an idle main thread, which this editor may never give. */
+    private fun launchEditor(): VideoEditingActivity {
+        step("launch editor")
+        val intent = Intent(context, VideoEditingActivity::class.java)
+            .putExtra("VIDEO_URI", Uri.fromFile(mainVideo))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        context.startActivity(intent)
+        val ref = AtomicReference<VideoEditingActivity>()
+        waitUntil("editor resumed", 60_000) {
+            ref.set(resumedActivities().filterIsInstance<VideoEditingActivity>().firstOrNull())
+            ref.get() != null
+        }
+        return ref.get()
     }
 
-    private fun ActivityScenario<VideoEditingActivity>.activity(): VideoEditingActivity {
-        val ref = AtomicReference<VideoEditingActivity>()
-        onActivity { ref.set(it) }
-        return ref.get()
+    private fun resumedActivities() = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+
+    @After
+    fun tearDown() {
+        onMain { resumedActivities().forEach { it.finish() } }
+        SystemClock.sleep(2000)
     }
 
     private fun VideoEditingActivity.viewModel() = ViewModelProvider(this)[VideoEditingViewModel::class.java]
@@ -316,13 +370,18 @@ class VolumeE2ETest {
         return ref.get()
     }
 
-    private fun settle() {
-        instrumentation.waitForIdleSync()
-        SystemClock.sleep(400)
-        instrumentation.waitForIdleSync()
+    /** The editor keeps animating, so waiting for an idle main thread can block forever. */
+    private fun settle(ms: Long = 500) {
+        SystemClock.sleep(ms)
+        onMain { }
+    }
+
+    private fun step(message: String) {
+        Log.i(TAG, "STEP $message")
     }
 
     private fun waitUntil(what: String, timeoutMs: Long = 30_000, condition: () -> Boolean) {
+        Log.i(TAG, "WAIT $what")
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         while (SystemClock.uptimeMillis() < deadline) {
             if (onMainGet { runCatching(condition).getOrDefault(false) }) return
@@ -333,6 +392,7 @@ class VolumeE2ETest {
     }
 
     private fun waitForClips(activity: VideoEditingActivity, count: Int) {
+        step("waiting for $count clip(s)")
         waitUntil("$count clip(s) on the timeline", 90_000) {
             activity.privateField<Boolean>("isVideoLoaded") &&
                 activity.segmentViews().size == count &&
@@ -342,6 +402,7 @@ class VolumeE2ETest {
     }
 
     private fun selectClip(activity: VideoEditingActivity, index: Int) {
+        step("select clip $index")
         tap(onMainGet { activity.segmentViews()[index] })
         waitUntil("clip $index selected") {
             activity.selectedVideoIndex() == index &&
@@ -375,7 +436,7 @@ class VolumeE2ETest {
             assertTrue("view is shown: ${view.resources.getResourceEntryName(view.id.takeIf { it != View.NO_ID } ?: R.id.loadingScreen)}", view.isShown)
             dispatchTap(view)
         }
-        instrumentation.waitForIdleSync()
+        settle(250)
     }
 
     private fun sliderX(slider: Slider, value: Float): Float =
@@ -383,7 +444,7 @@ class VolumeE2ETest {
 
     private fun touch(slider: Slider, action: Int, value: Float) {
         onMain { dispatch(slider, action, sliderX(slider, value), slider.height / 2f) }
-        instrumentation.waitForIdleSync()
+        settle(150)
     }
 
     private fun dispatchTapOnSlider(slider: Slider, value: Float) {
@@ -396,25 +457,30 @@ class VolumeE2ETest {
             assertTrue("slider is shown", slider.isShown)
             dispatchTapOnSlider(slider, value)
         }
-        instrumentation.waitForIdleSync()
+        settle(250)
     }
 
     /** Runs [block] on a view that lives in the Export Settings bottom sheet (a separate window). */
     private fun onDialogView(id: Int, block: (View) -> Unit) {
-        onView(withId(id)).inRoot(isDialog()).perform(object : ViewAction {
-            override fun getConstraints(): Matcher<View> = isAssignableFrom(View::class.java)
-            override fun getDescription() = "run block on dialog view"
-            override fun perform(uiController: UiController, view: View) {
-                block(view)
-                uiController.loopMainThreadUntilIdle()
-            }
-        })
+        waitUntil("bottom sheet view ${context.resources.getResourceEntryName(id)}") { findInAnyWindow(id) != null }
+        settle(600) // let the sheet finish sliding up
+        onMain { block(findInAnyWindow(id)!!) }
+        settle(250)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun findInAnyWindow(id: Int): View? {
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        val instance = global.getMethod("getInstance").invoke(null)
+        val field = global.getDeclaredField("mViews")
+        field.isAccessible = true
+        val roots = field.get(instance) as List<View>
+        return roots.asReversed().firstNotNullOfOrNull { root -> root.findViewById<View>(id)?.takeIf { it.isShown } }
     }
 
     private fun screenshot(name: String) {
         try {
-            instrumentation.waitForIdleSync()
-            SystemClock.sleep(300)
+            SystemClock.sleep(400)
             val bitmap = instrumentation.uiAutomation.takeScreenshot() ?: return
             File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         } catch (e: Exception) {
@@ -424,6 +490,7 @@ class VolumeE2ETest {
 
     /** Taps the real Save button and waits for ExportService to finish, then keeps a copy of the result. */
     private fun export(activity: VideoEditingActivity, fileName: String) {
+        step("export $fileName")
         val latch = CountDownLatch(1)
         val savedUri = AtomicReference<String?>()
         val error = AtomicReference<String?>()
@@ -458,6 +525,7 @@ class VolumeE2ETest {
                 File(outDir, fileName).outputStream().use { input.copyTo(it) }
             }
             Log.i(TAG, "EXPORT $fileName saved from $uri (${File(outDir, fileName).length()} bytes)")
+            waitUntil("export screen closed") { !activity.viewModel().uiState.value.isExporting }
             settle()
             screenshot("export_done_${fileName.removeSuffix(".mp4")}")
         } finally {
