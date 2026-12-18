@@ -403,7 +403,11 @@ class VolumeE2ETest {
 
     private fun selectClip(activity: VideoEditingActivity, index: Int) {
         step("select clip $index")
-        tap(onMainGet { activity.segmentViews()[index] })
+        val alreadySelected = onMainGet {
+            activity.selectedVideoIndex() == index && activity.findViewById<View>(R.id.videoEditingToolbar).visibility == View.VISIBLE
+        }
+        // Tapping a selected clip deselects it
+        if (!alreadySelected) tap(onMainGet { activity.segmentViews()[index] })
         waitUntil("clip $index selected") {
             activity.selectedVideoIndex() == index &&
                 activity.findViewById<View>(R.id.videoEditingToolbar).visibility == View.VISIBLE
