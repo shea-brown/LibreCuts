@@ -4,7 +4,7 @@ set -x
 mkdir -p smoke-out
 PKG=com.tharunbirla.librecuts.volumepreview
 URL=https://github.com/shea-brown/LibreCuts/releases/download/preview-clip-volume-1/LibreCuts-volume-preview-x86_64.apk
-EXPECTED=3e5ac0036ac4ee76167eadd509961d115a954117f1166e1f3d0d37d57498ed39
+EXPECTED=eb2fdba7dbed83016d6668c9a353d1702853a9c745242b97955a659396091537
 curl -fsSL -o preview.apk "$URL" || exit 1
 sha256sum preview.apk | tee smoke-out/sha256.txt
 grep -q "$EXPECTED" smoke-out/sha256.txt || exit 1
