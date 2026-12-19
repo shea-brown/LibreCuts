@@ -3906,9 +3906,12 @@ class VideoEditingActivity : AppCompatActivity() {
             when (event.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> isTouching = true
                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                    isTouching = false
-                    // Posted so the slider settles on its final value first
-                    slider.post { onCommit(Math.round(slider.value * 100f) / 100f) }
+                    // Posted so the slider settles on its final value first. Until then the
+                    // gesture still counts as touching, so the snap on lift is not a second commit.
+                    slider.post {
+                        isTouching = false
+                        onCommit(Math.round(slider.value * 100f) / 100f)
+                    }
                 }
             }
             false
@@ -3943,7 +3946,7 @@ class VideoEditingActivity : AppCompatActivity() {
         activeClipIndex: Int = lastActiveClipIndexForBlur,
         sequenceItems: List<EditOperation.MergeItem> = getSequenceItems()
     ) {
-        if (!::player.isInitialized) return
+        if (!::player.isInitialized || isDestroyed) return
         val operations = viewModel.project.value?.operations ?: emptyList()
 
         val gain = if (operations.any { it is EditOperation.MuteAudio }) {
@@ -3986,6 +3989,7 @@ class VideoEditingActivity : AppCompatActivity() {
             return true
         }
         // Not every device has the effect: after a few failures the preview stays at 100%
+        // until the player reports new tracks or becomes ready again
         if (previewAmplificationFailures >= MAX_PREVIEW_AMPLIFICATION_FAILURES) return true
         return try {
             val enhancer = previewLoudnessEnhancer
@@ -3996,8 +4000,8 @@ class VideoEditingActivity : AppCompatActivity() {
             previewAmplificationFailures = 0
             true
         } catch (e: Exception) {
-            // The effect can reject its settings while the player is switching audio tracks,
-            // for example right after a seek into another clip
+            // Seen on an emulator: the effect rejected its settings when first created right
+            // after a seek into another clip, and accepted them on the next attempt
             Log.w(TAG, "Preview amplification not applied: ${e.message}")
             releasePreviewLoudnessEnhancer()
             previewAmplificationFailures++
@@ -5377,6 +5381,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     }
                     if (state == Player.STATE_READY) {
                         isVideoLoaded = true
+                        previewAmplificationFailures = 0
                         updatePreviewVolume()
                         val totalDuration = getTotalSequenceDuration()
                         customVideoSeeker.setVideoDuration(totalDuration)
@@ -5412,6 +5417,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
 
                 override fun onTracksChanged(tracks: com.google.android.exoplayer2.Tracks) {
+                    previewAmplificationFailures = 0
                     updatePreviewVolume()
                 }
 
