@@ -252,6 +252,22 @@ class VolumeE2ETest {
             seekTo(activity, 8000L)
             waitUntil("preview amplified inside clip 2") { activity.enhancer()?.enabled == true }
             onMain { assertEquals(602f, activity.enhancer()!!.targetGain, 3f) }
+
+            // A boost that was given up on after repeated failures must come back once the
+            // player settles again. Put the activity in exactly that state, then seek.
+            onMain {
+                val release = activity.javaClass.getDeclaredMethod("releasePreviewLoudnessEnhancer")
+                release.isAccessible = true
+                release.invoke(activity)
+                activity.setPrivateField("previewAmplificationFailures", 5)
+                assertNull(activity.enhancer())
+                assertEquals(2.0f, activity.privateField<Float>("lastPreviewGain"), 0.001f)
+            }
+            step("given-up boost: seek inside clip 2")
+            seekTo(activity, 8500L)
+            waitUntil("given-up boost retried after the player settled") { activity.enhancer()?.enabled == true }
+            onMain { assertEquals(602f, activity.enhancer()!!.targetGain, 3f) }
+
             seekTo(activity, 2000L)
             waitUntil("preview back to normal inside clip 1") { activity.enhancer()?.enabled == false }
             onMain { assertEquals(1.0f, activity.player().volume, 0.001f) }
@@ -355,6 +371,12 @@ class VolumeE2ETest {
         val field = VideoEditingActivity::class.java.getDeclaredField(name)
         field.isAccessible = true
         return field.get(this) as T
+    }
+
+    private fun VideoEditingActivity.setPrivateField(name: String, value: Any?) {
+        val field = VideoEditingActivity::class.java.getDeclaredField(name)
+        field.isAccessible = true
+        field.set(this, value)
     }
 
     private fun VideoEditingActivity.player(): ExoPlayer = privateField("player")

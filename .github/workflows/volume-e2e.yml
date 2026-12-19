@@ -42,6 +42,7 @@ jobs:
       - name: Measure exported audio
         if: always()
         run: |
+          set -o pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           python3 .github/e2e/measure.py | tee e2e-out/measure.txt
       - name: Upload evidence
